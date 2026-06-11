@@ -1,0 +1,156 @@
+---
+title: "Final Assignmnet on pbc dataset"
+author: "Niharika Somireddy"
+date: "2025-07-10"
+output: html_document
+---
+This file presents analysis of pbc dataset from the package called survival. This file answers all the question as per the assignment.
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(survival)
+```
+
+#Q1 Converting a couple of variables into factors
+```{r}
+# Load and prepare data
+data(pbc)
+my.pbc <- na.omit(pbc[, -1])
+# Convert variables to factors
+my.pbc$status  <- as.factor(my.pbc$status)
+my.pbc$ascites <- as.factor(my.pbc$ascites)
+my.pbc$hepato  <- as.factor(my.pbc$hepato)
+my.pbc$stage   <- as.factor(my.pbc$stage)
+summary(my.pbc)
+```
+#Answer
+I turned status, ascites, hepato, and stage into factors so R treats them as categories, not numbers you’d do math on. 
+From the summary:
+1.status: 147 censored (0), 18 transplanted (1), 111 dead (2)
+2.ascites: 257 without fluid buildup, 19 with
+3.hepato: 134 without enlarged liver, 142 with
+4.stage: 12 at stage1, 59 at stage2, 111 at stage3, 94 at stage4
+
+Making these variables factors ensures models know they’re nominal or ordinal, in the case of stage categories. Otherwise, R might incorrectly treat levels as continuous values and assume mathematical spacing that doesn’t exist.
+
+
+#Q2 Excluding trt, time, and status from the dataframe to produce a reduced version of the dataset
+```{r}
+# Excluding trt, time, status
+my.reduced.pbc <- my.pbc[, -c(1:3)]
+str(my.reduced.pbc)
+```
+#2a
+The reduced dataset now has 276 patients and 13 variables:
+age (numeric), sex (m/f), ascites, hepato, stage as factors, spiders (integer count), edema (numeric), bili, chol, albumin, copper, alk.phos, ast, trig, platelet, protime (various continuous labs)
+By removing trt, time, and status, I’ve isolated only baseline clinical and lab predictors.
+
+#2b
+Since hepato is a factor with two levels (0 = no enlarged liver, 1 = yes), a logistic regression is the natural choice. It handles a binary outcome with both continuous (age, bili, labs) and categorical (sex, ascites, stage) predictors. The model will give odds ratios, which clinicians find intuitive for understanding how much each variable raises (or lowers) the odds of having an enlarged liver.
+
+#2c
+*trt (treatment group): Reflects the randomized drug assignment-important for survival analysis but not a true predictor of hepatomegaly at baseline.
+
+*time (follow-up length) & status (survival/transplant/death): These occur after the initial exam. Including them would leak future information into the model, inflating accuracy but destroying real-world validity.
+
+Leaving them out ensures we use only information available at the time of the clinical exam, so that any predictions mimic how the model would work in practice.
+
+#Q3 Build a model to predict hepato using age, sex, albumin, alk.phos , ast, and  biliin
+```{r}
+# Fit logistic regression
+log_mod <- glm(hepato ~ age + sex + albumin + alk.phos + ast + bili,
+               data = my.reduced.pbc, family = binomial)
+summary(log_mod)
+```
+#3a
+Albumin (p ≈ 0.003): Lower albumin levels are linked to higher odds of hepatomegaly.
+
+Bilirubin (bili) (p ≈ 0.0018): Higher bilirubin also shows a strong association with enlarged liver.
+
+Age, sex, alk.phos, and ast did not reach significance (p > 0.05).
+
+#3b
+The coefficient for bili is 0.16.
+Converting to an odds ratio: Every additional 1mg/dL of bilirubin bumps the odds of having an enlarged liver by about 17%, keeping all other factors constant.
+
+This finding makes clinical sense, since bilirubin is a direct marker of liver function and damage.
+
+#Q4 Key diagnostics
+```{r}
+# 1. Check multicollinearity
+library(car)
+vif(log_mod)
+# 2. Assess goodness-of-fit (Hosmer–Lemeshow)
+library(ResourceSelection)
+hoslem.test(my.reduced.pbc$hepato, fitted(log_mod))
+# 3. ROC curve and AUC
+library(pROC)
+roc_obj <- roc(my.reduced.pbc$hepato, fitted(log_mod))
+auc(roc_obj)
+```
+1. VIFs: all under 1.3 (age: 1.17; sex: 1.09; albumin: 1.11; alk.phos: 1.02; ast: 1.25; bili: 1.22), so predictors aren’t stepping on each other’s toes.
+
+2. Hosmer–Lemeshow: returned NA for the test statistic and p-value, likely because one or more groups had no variation—this can happen when model predictions cluster. It doesn’t necessarily spell disaster but suggests caution interpreting gof here.
+
+3. AUC: about 0.74, meaning the model correctly ranks a random pair (one with and one without hepatomegaly) roughly 74% of the time.
+
+Overall, there’s no sign of troubling multicollinearity: the AUC shows decent discrimination, and although the Hosmer–Lemeshow result is inconclusive, the model seems to hold up reasonably well for these data.
+
+
+
+#Q5 
+```{r}
+my.pbc$newstatus <- as.numeric(ifelse(my.pbc$status == 2, 1, 0))
+my.pbc <- my.pbc[, -2]  
+summary(my.pbc$newstatus)
+```
+#Interpretation 
+From the summary:
+Min = 0 (no death event)
+1st Quartile = 0 (75% of patients had no death event)
+Median = 0 (over half the cohort were alive at last follow-up)
+Mean ≈ 0.40 (about 40% had died)
+3rd Quartile = 1 (25% had died)
+Max = 1 (died)
+
+I combined “censored” and “transplant” into one “alive” group (0), and “dead” (1) stays as the event. That way, when I run a Cox model, I’m only asking, “What affects the hazard of dying?”
+Trade‑off: We can no longer tell transplants apart from simple censoring. If transplants happen for special reasons, we lose that nuance.
+
+
+#Q6
+```{r}
+cox_mod <- coxph(Surv(time, newstatus) ~ age + sex + albumin + alk.phos + ast + bili,
+                 data = my.pbc)
+summary(cox_mod)
+```
+#Interpretation
+From the Cox model output (276 patients, 111 death events):
+*Age (coef = 0.038; HR ≈ 1.04; p < 0.001): Every additional year of age raises the hazard of death by about 4%.
+
+*Sex (female) (coef = -0.508; HR ≈ 0.60; p ≈ 0.056): Women tend to have about 40% lower hazard than men, though this just misses conventional significance (p ≈ 0.056).
+
+*Albumin (coef = -1.324; HR ≈ 0.27; p < 0.001): Higher albumin is strongly protective—each 1g/dL increase cuts the hazard to about 27% .
+
+*Alk.phos (coef = 0.000019; HR ≈ 1.00; p ≈ 0.60): No clear effect on hazard.
+
+*AST (coef = 0.00294; HR ≈ 1.003; p ≈ 0.067): Slight trend toward higher AST raising hazard (~0.3% per unit), but not significant.
+
+*Bilirubin (coef = 0.124; HR ≈ 1.13; p < 0.001): Each 1 mg/dL bump in bilirubin raises the death hazard by about 13%.
+
+#Q7
+```{r}
+# Test proportional hazards via Schoenfeld residuals
+gcox.zph <- cox.zph(cox_mod)
+print(gcox.zph)
+plot(gcox.zph)
+```
+Only bilirubin shows a significant p-value (p = 0.004), suggesting its effect may slightly change over time. All other predictors (age, sex, albumin, alk.phos, ast) have p > 0.05, indicating no evidence of non‑proportionality.
+p ≈ 0.094, which is above 0.05, so overall there’s no strong evidence against the proportional hazards assumption.
+
+#Q8
+The trickiest part was wrestling with the residual diagnostics-especially the Schoenfeld residual plots for the Cox model. Understanding which wiggles indicate a genuine violation of proportional hazards versus random scatter took extra time and a few extra reads of the textbook.
+
+#Q9
+Going forward, I’m eager to learn about competing‑risks analysis, which treats outcomes like death and transplant as separate events. Mastering that will help me tackle complex clinical datasets where multiple end-events matter something I expect to use in my upcoming thesis work.
